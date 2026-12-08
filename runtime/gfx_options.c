@@ -91,12 +91,15 @@ static const char *const k_default_ini =
 ";   at extra GPU and VRAM cost. Applies when the PC settings panel closes.\r\n"
 "shadow_scale = 1\r\n"
 "\r\n"
-"; ray_tracing = off | path_tracing | hybrid      (Vulkan; experimental; applies at the next start)\r\n"
-";   Hardware ray tracing (requires a Vulkan ray-query GPU).\r\n"
-";   path_tracing: ray-traced direct light, bounce global illumination and reflections.\r\n"
-";   hybrid: ray-traced ambient occlusion, shadows, bounce global illumination and reflections over the game's lighting.\r\n"
-";   Press F6 while running to cycle modes live. The environment variable HL_RAY_TRACING overrides this key.\r\n"
+"; ray_tracing = off | on      (Vulkan; experimental; applies at the next start)\r\n"
+";   Hardware ray tracing (requires a Vulkan ray-query GPU). The older values path_tracing and hybrid are on with that rt_lighting.\r\n"
+";   Press F6 while running to cycle modes live. The environment variable HL_RAY_TRACING (off | on | path_tracing | hybrid) wins.\r\n"
 "ray_tracing = off\r\n"
+"\r\n"
+"; rt_lighting = path_tracing | hybrid      (with ray_tracing on; applies live)\r\n"
+";   path_tracing: ray-traced direct light and bounce global illumination in place of the game's lighting.\r\n"
+";   hybrid: the game's lighting, with the ray-traced effects below added one by one.\r\n"
+"rt_lighting = path_tracing\r\n"
 "\r\n"
 "; rt_occlusion, rt_shadows, rt_bounce_light, rt_reflections = on | off      (with ray_tracing on; apply live)\r\n"
 ";   Each ray-traced effect on its own. hybrid: all four; reflections need the bounce light. path_tracing: its light is\r\n"
@@ -320,7 +323,11 @@ static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOption
 }
 static float sharpness_of(const char *v) { float f = (float)atof(v); return f > 100 ? 100 : f > 0 ? f : 0; }
 static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "test") ? 3 : 0; }      /* [witchtime] GfxOptions.frame_gen (test: HL_FRAMEGEN only) */
-static int ray_tracing_of(const char *v) { return !_stricmp(v, "path_tracing") || !_stricmp(v, "pt") || !_stricmp(v, "on") || !strcmp(v, "1") ? 1 : !_stricmp(v, "hybrid") || !strcmp(v, "2") ? 2 : 0; }      /* [hotelluigi] GfxOptions.ray_tracing */
+static void ray_tracing_of(GfxOptions *o, const char *v) {      /* [hotelluigi] GfxOptions.ray_tracing (on or off; GfxOptions.ray_tracing is set from it at the end) and rt_hybrid */
+    int pt = !_stricmp(v, "path_tracing") || !_stricmp(v, "pt"), hy = !_stricmp(v, "hybrid") || !strcmp(v, "2");
+    o->ray_tracing = pt || hy || !_stricmp(v, "on") || !strcmp(v, "1");
+    if (pt || hy) o->rt_hybrid = hy;
+}
 /* -1 not asked yet; 1: started in RecompLauncher's Big Picture mode, until a Display mode is picked in the panel */
 static int g_bigpicture = -1;
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
@@ -366,7 +373,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "console_mode")) o->handheld = !_stricmp(val, "handheld");
         else if (!_stricmp(key, "resolution_scale")) { float v = (float)atof(val); if (v > 0) o->scale = v; }
         else if (!_stricmp(key, "shadow_scale")) { float v = (float)atof(val); if (v >= 1.0f && v <= 4.0f) o->shadow_scale = v; }
-        else if (!_stricmp(key, "ray_tracing")) o->ray_tracing = ray_tracing_of(val);      /* [hotelluigi] experimental hardware ray tracing */
+        else if (!_stricmp(key, "ray_tracing")) ray_tracing_of(o, val);      /* [hotelluigi] experimental hardware ray tracing */
+        else if (!_stricmp(key, "rt_lighting")) o->rt_hybrid = !_stricmp(val, "hybrid");
         else if (!_stricmp(key, "rt_occlusion") || !_stricmp(key, "rt_shadows") || !_stricmp(key, "rt_bounce_light") || !_stricmp(key, "rt_reflections")) {
             int bit = !_stricmp(key, "rt_occlusion") ? 1 : !_stricmp(key, "rt_shadows") ? 2 : !_stricmp(key, "rt_bounce_light") ? 4 : 8;
             if (!_stricmp(val, "off")) o->rt_off |= bit; else o->rt_off &= ~bit;
@@ -406,7 +414,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     if (!o->frame_rate) o->frame_rate = 30;
     if (getenv("HL_UPSCALER")) o->upscaler = upscaler_of(getenv("HL_UPSCALER"));      /* [witchtime] issue 118 */
     if (getenv("HL_SHARPNESS")) o->sharpness = sharpness_of(getenv("HL_SHARPNESS"));
-    if (getenv("HL_RAY_TRACING")) o->ray_tracing = ray_tracing_of(getenv("HL_RAY_TRACING"));      /* [hotelluigi] env overrides graphics.ini */
+    if (getenv("HL_RAY_TRACING")) ray_tracing_of(o, getenv("HL_RAY_TRACING"));      /* [hotelluigi] env overrides graphics.ini */
     {
         const char *e = getenv("HL_FRAMEGEN");
         int kind = o->frame_gen_kind ? o->frame_gen_kind : 1;
@@ -452,6 +460,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         if (!getenv("HL_RAY_TRACING")) o->ray_tracing = 0;
         if (!getenv("HL_DEBAND")) o->no_deband = 1;      /* [moonriver] the deband is a full-screen pass more: never timed on an integrated GPU */
     }
+    if (o->ray_tracing) o->ray_tracing = 1 + o->rt_hybrid;
     {   /* which build wrote this log. The runtime's name comes from the release (HL_VERSION, release.yml); the file is the
          * launcher that last built the game's code here (launcher/src/platform.h BUILT_VERSION): a newer runtime than that
          * after unpacking an archive over an install means Rebuild was not pressed */
@@ -663,6 +672,7 @@ int gfx_option_set(const char *key, const char *val) {
     g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on;
     g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
     g_opt.hdr = t.hdr; g_opt.hdr_scrgb = t.hdr_scrgb; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak; g_opt.hdr_srgb = t.hdr_srgb; g_opt.overlay = t.overlay; g_opt.rt_off = t.rt_off;      /* [witchtime] nvn_vk_draw.c reads them at every present */
+    g_opt.rt_hybrid = t.rt_hybrid; if (g_opt.ray_tracing && t.ray_tracing) g_opt.ray_tracing = t.ray_tracing;      /* path tracing / hybrid live; off / on at the next start (the device's features) */      /* [witchtime] nvn_vk_draw.c reads them at every present */
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);
     return 1;

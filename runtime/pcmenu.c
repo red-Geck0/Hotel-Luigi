@@ -113,8 +113,10 @@ static const Row k_rows[] = {
      {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, 0, 0},
     {"shadow_scale", "Shadow resolution", "Shadow map resolution multiplier (1\xC3\x97 native, 2\xC3\x97 high, 4\xC3\x97 ultra). Higher values sharpen shadows at extra GPU and VRAM cost. Applies when this panel closes.", "HL_SHADOW_SCALE", "1", A_SCALE, 0,
      {"1", "2", "4"}, {"1\xC3\x97 (Native)", "2\xC3\x97 (High)", "4\xC3\x97 (Ultra)"}, 0, 0},
-    {"ray_tracing", "Ray tracing (Experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces direct lighting with ray-traced light, bounce GI and reflections; Hybrid adds RT occlusion, shadows, GI and reflections. Press F6 to cycle live. Applies at the next start.", "HL_RAY_TRACING", "off", A_RESTART, 0,
-     {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}, 0, 0},
+    {"ray_tracing", "Ray tracing (Experimental)", "Experimental: Vulkan hardware ray tracing, on a GPU with ray queries. The rows below choose its light and effects. Press F6 to cycle live. Applies at the next start.", "HL_RAY_TRACING", "off", A_RESTART, 0,
+     {"off", "on"}, {"Off", "On"}, 0, 0},
+    {"rt_lighting", "RT lighting", "Path traced: ray-traced direct light and bounce light in place of the game's lighting. Hybrid: the game's lighting, with the ray-traced effects below added one by one.", "HL_RAY_TRACING", "path_tracing", A_LIVE, 0,
+     {"path_tracing", "hybrid"}, {"Path traced", "Hybrid"}, 0, 0},
     {"rt_occlusion", "RT ambient occlusion", "Ray-traced ambient occlusion in place of the game's own (Hybrid). Needs Ray tracing on.", "HL_RT_AO", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, 0, 0},
     {"rt_shadows", "RT shadows", "Ray-traced soft shadows of the lamps in place of their shadow maps (Hybrid). Needs Ray tracing on.", "HL_RT_SHADOWS", "on", A_LIVE, 0,
@@ -302,6 +304,16 @@ static void page_go(int page, int focus) {                 /* focus (on Controls
     g_sel = 0;
     while (g_sel < NROW - 1 && !row_on(g_sel)) g_sel++;
 }
+/* the rows under Ray tracing (in this order: rt_lighting, rt_occlusion, rt_shadows, rt_bounce_light, rt_reflections), dimmed where
+ * they would do nothing: 4 Ray tracing off, 5 Path traced (its light has them), 6 reflections in Hybrid without bounce light */
+static void rt_lock(void) {
+    int r = 0;
+    while (r < NROW && strcmp(k_rows[r].key, "ray_tracing")) r++;
+    if (r + 5 >= NROW) return;
+    int on = g_cur[r] == 1, pt = g_cur[r + 1] != 1, gi = g_cur[r + 4] == 0;
+    for (int j = 1; j <= 5; j++)
+        if (g_lock_why[r + j] != 1 && g_lock_why[r + j] != 2) g_lock_why[r + j] = !on ? 4 : j >= 2 && j <= 4 && pt ? 5 : j == 5 && !pt && !gi ? 6 : 0;
+}
 static void menu_init(void) {                              /* the first opening: the file's values = what runs */
     const GfxOptions *o = gfx_options();
     char v[64];
@@ -318,11 +330,14 @@ static void menu_init(void) {                              /* the first opening:
         else if (r->apply == A_INV_CAM_Y) snprintf(v, sizeof v, "%s", nnpad_invert_camera_y_setting());
         else if (r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET) snprintf(v, sizeof v, "%s", r->dflt);
         else if (!have) snprintf(v, sizeof v, "%s", r->dflt);
+        if (!strcmp(r->key, "ray_tracing")) snprintf(v, sizeof v, "%s", o->ray_tracing ? "on" : "off");      /* also the older path_tracing / hybrid, and HL_RAY_TRACING */
+        if (!strcmp(r->key, "rt_lighting")) snprintf(v, sizeof v, "%s", o->rt_hybrid ? "hybrid" : "path_tracing");
         g_shown[i] = !r->optional || have;
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         g_start[i] = g_cur[i];
         g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "shadow_scale") || !strcmp(r->key, "ray_tracing") || !strcmp(r->key, "deband")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
     }
+    rt_lock();
     binds_load();
     if (!row_on(g_sel)) page_go(0, 0);
     g_inited = 1;
@@ -738,6 +753,7 @@ static void draw_panel_words(int W, int H, float s) {
     else if (g_lock_why[g_sel] == 1) { snprintf(st_txt, sizeof st_txt, "Set by the environment variable %s", k_rows[g_sel].env); sa = 0.6f; }
     else if (g_lock_why[g_sel] == 3) { snprintf(st_txt, sizeof st_txt, "Borderless and fullscreen use the monitor's size"); sa = 0.6f; }
     else if (g_lock_why[g_sel] == 2) { snprintf(st_txt, sizeof st_txt, "Set by profile = low in graphics.ini"); sa = 0.6f; }
+    else if (g_lock_why[g_sel] >= 4) { snprintf(st_txt, sizeof st_txt, "%s", g_lock_why[g_sel] == 4 ? "Needs Ray tracing on" : g_lock_why[g_sel] == 5 ? "Path traced light has it" : "Needs RT bounce light"); sa = 0.6f; }
     else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "Saved; applies %s", k_rows[g_sel].apply == A_SCALE ? "when this panel closes" : "at the next start"); dot = 1; }
     else if (g_cur[g_sel] != g_start[g_sel]) snprintf(st_txt, sizeof st_txt, "Applied and saved");
     if (st_txt[0]) {
@@ -1066,6 +1082,8 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     else ok = gfx_option_set(r->key, r->val[k]);
     if (!ok) return;
     g_cur[i] = k;
+    if (!strcmp(r->key, "ray_tracing") && g_cur[i + 1] >= 0) gfx_option_set("rt_lighting", k_rows[i + 1].val[g_cur[i + 1]]);      /* an older ray_tracing = hybrid keeps its light */
+    rt_lock();
     switch (r->apply) {
     case A_VSYNC: display_vsync_apply(); add_work(2); break;
     case A_WINDOW: if (g_lock_why[i + 1] != 1) g_lock_why[i + 1] = k ? 3 : 0;      /* the size row below: borderless and fullscreen take the monitor's */

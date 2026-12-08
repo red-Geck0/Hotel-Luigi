@@ -46,7 +46,10 @@ typedef struct {
     int surround;           /* [lm3] #132 audio_output = stereo (0) | surround (1: the game's 6 channels go to the device, nnaudio.c); env HL_AUDIO_CHANNELS wins */
     float volume;           /* volume = 0 .. 200 in the file, 0 .. 2 here (1 = the game's own level; above it loud passages can clip); live (nnaudio.c convert) */
     float shadow_scale;     /* [lm3] issue 106: shadow map resolution multiplier (1, 2, 4; Vulkan: nvn_vk_draw.c rs_shadow_scale; env HL_SHADOW_SCALE wins) */
-    int ray_tracing;        /* [hotelluigi] ray_tracing = off (0) | path_tracing (1) | hybrid (2); Vulkan hardware RT (experimental); env HL_RAY_TRACING wins */
+    int ray_tracing;        /* [hotelluigi] what runs: off (0) | path tracing (1) | hybrid (2), of ray_tracing = off | on and rt_lighting (or the older
+                             * ray_tracing = path_tracing | hybrid); Vulkan hardware RT (experimental); env HL_RAY_TRACING wins. off / on: at the next start;
+                             * path tracing / hybrid: live */
+    int rt_hybrid;          /* rt_lighting = path_tracing (0) | hybrid (1), also with ray_tracing off (the menu's row) */
     int rt_off;             /* the ray-traced effects turned off (rt_occlusion, rt_shadows, rt_bounce_light, rt_reflections = off): bits 1, 2, 4, 8 as nvn_vk_rt.c rt_mode; live */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */

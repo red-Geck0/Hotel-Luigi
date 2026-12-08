@@ -346,24 +346,35 @@ int main(int argc, char **argv) {
         set_value(shr, 0); assert(gfx_options()->shadow_scale == 1.0f && (g_work & 4));
         pcmenu_take_work();
     }
-    {   /* ray_tracing: Off / Path tracing / Hybrid, labeled Experimental, glyphs in embedded font subsets, requires restart */
-        int rtr = row_of("ray_tracing");
-        assert(rtr >= 0 && row_count(rtr) == 3 && k_rows[rtr].apply == A_RESTART && k_rows[rtr].page == 0);
+    {   /* ray_tracing: Off / On, labeled Experimental, requires restart; RT lighting and the effects under it, dimmed where they do nothing */
+        int rtr = row_of("ray_tracing"), lt = row_of("rt_lighting"), ao = row_of("rt_occlusion"), gi = row_of("rt_bounce_light"), rf = row_of("rt_reflections");
+        assert(rtr >= 0 && lt == rtr + 1 && ao == rtr + 2 && gi == rtr + 4 && rf == rtr + 5);
+        assert(row_count(rtr) == 2 && k_rows[rtr].apply == A_RESTART && k_rows[rtr].page == 0 && k_rows[lt].apply == A_LIVE);
         assert(strstr(k_rows[rtr].label, "Experimental") != NULL);
-        for (const char *c = k_rows[rtr].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
-        for (int k = 0; k < row_count(rtr); k++)
-            for (const char *c = k_rows[rtr].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
-        for (const char *c = k_rows[rtr].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        for (int r = rtr; r <= lt; r++) {
+            for (const char *c = k_rows[r].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+            for (int k = 0; k < row_count(r); k++)
+                for (const char *c = k_rows[r].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+            for (const char *c = k_rows[r].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        }
         assert(g_cur[rtr] == 0 && !gfx_options()->ray_tracing && !row_restart(rtr));
+        assert(g_lock_why[lt] == 4 && g_lock_why[ao] == 4 && g_lock_why[rf] == 4);
+        set_value(lt, 1); assert(g_cur[lt] == 0);                  /* dimmed: no change */
         change(rtr, 1, 0);
-        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "path_tracing") && row_restart(rtr));
-        assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "path_tracing"));
-        change(rtr, 1, 0);
-        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "hybrid") && row_restart(rtr));
-        assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "hybrid"));
+        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "on") && row_restart(rtr) && !gfx_options()->ray_tracing);      /* at the next start */
+        assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "on"));
+        assert(gfx_ini_get("rt_lighting", buf, sizeof buf) && !strcmp(buf, "path_tracing"));
+        assert(g_lock_why[lt] == 0 && g_lock_why[ao] == 5 && g_lock_why[gi] == 5 && g_lock_why[rf] == 0);      /* path traced: only reflections */
+        set_value(lt, 1);
+        assert(gfx_ini_get("rt_lighting", buf, sizeof buf) && !strcmp(buf, "hybrid") && gfx_options()->rt_hybrid == 1);
+        assert(g_lock_why[ao] == 0 && g_lock_why[gi] == 0 && g_lock_why[rf] == 0);
+        set_value(gi, 1); assert(g_lock_why[rf] == 6);            /* hybrid reflections need the bounce light */
+        set_value(gi, 0); assert(g_lock_why[rf] == 0);
         set_value(rtr, 0);
-        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "off") && !row_restart(rtr));
+        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "off") && !row_restart(rtr) && g_lock_why[lt] == 4 && g_lock_why[rf] == 4);
         assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "off"));
+        assert(gfx_ini_get("rt_lighting", buf, sizeof buf) && !strcmp(buf, "hybrid"));      /* the light is kept for the next on */
+        set_value(rtr, 1); set_value(lt, 0); set_value(rtr, 0);
     }
     {   /* Graphics / Controls tabs + Button bindings sub-page: glyphs, row partition, tab rects */
         static const char *const k_tab_lbl[] = {"Graphics", "Controls", "Button bindings"};

@@ -168,7 +168,7 @@ static int rt_mode(void) {
     if (g_rt_mode < 0) {
         int off = gfx_options()->rt_off;      /* rt_occlusion .. rt_reflections of graphics.ini; the variables win */
         g_rt_mode = rt_bit("HL_RT_AO", !(off & 1)) | rt_bit("HL_RT_SHADOWS", !(off & 2)) << 1 | rt_bit("HL_RT_GI", !(off & 4)) << 2 | rt_bit("HL_RT_REFL", !(off & 8)) << 3;
-        if (rt_env("HL_RT_PT", gfx_options()->ray_tracing == 2 ? 0.0f : 1.0f) != 0.0f) g_rt_mode = 20 | (g_rt_mode & 8);      /* its light needs the bounce light's pass */
+        if (rt_bit("HL_RT_PT", gfx_options()->ray_tracing != 2)) g_rt_mode = 20 | (g_rt_mode & 8);      /* its light needs the bounce light's pass */
         g_rt_alt = (int)rt_env("HL_RT_ALT", 0.0f);
     }
     return g_rt_alt > 0 && (F.frame / g_rt_alt) % 2 ? 0 : g_rt_mode;
@@ -2267,8 +2267,9 @@ static void rt_present(void) {                     /* a frame ends (before fsr_p
     H.lights = H.lights_frame; H.lights_frame = 0;
     if (rt_on()) {                                 /* F6: the next of both, occlusion only, shadows only, off */
         static char name[96];
-        static int off_seen = -1;                  /* the F1 menu's rt_* rows (gfx_option_set): read the effects again */
-        if (gfx_options()->rt_off != off_seen) { if (off_seen >= 0) { g_rt_mode = -1; name[0] = 0; } off_seen = gfx_options()->rt_off; }
+        static int off_seen = -1;                  /* the F1 menu's rt_* rows and Lighting (gfx_option_set): read the effects again */
+        int seen = gfx_options()->rt_off | gfx_options()->ray_tracing << 4;
+    if (seen != off_seen) { if (off_seen >= 0) { g_rt_mode = -1; name[0] = 0; } off_seen = seen; }
         int key = InterlockedExchange(&pcmenu_rt_key, 0) != 0;
         rt_mode();
         if (key) g_rt_mode = g_rt_mode == 28 ? 15 : g_rt_mode == 15 ? 1 : g_rt_mode == 1 ? 2 : g_rt_mode == 2 ? 4 : g_rt_mode == 4 ? 12 : g_rt_mode == 12 ? 0 : 28;      /* path tracing, the four effects on the game's lighting, occlusion, shadows, bounce light, that + reflections, off */
