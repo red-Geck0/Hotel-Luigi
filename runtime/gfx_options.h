@@ -47,6 +47,7 @@ typedef struct {
     float volume;           /* volume = 0 .. 200 in the file, 0 .. 2 here (1 = the game's own level; above it loud passages can clip); live (nnaudio.c convert) */
     float shadow_scale;     /* [lm3] issue 106: shadow map resolution multiplier (1, 2, 4; Vulkan: nvn_vk_draw.c rs_shadow_scale; env HL_SHADOW_SCALE wins) */
     int ray_tracing;        /* [hotelluigi] ray_tracing = off (0) | path_tracing (1) | hybrid (2); Vulkan hardware RT (experimental); env HL_RAY_TRACING wins */
+    int rt_off;             /* the ray-traced effects turned off (rt_occlusion, rt_shadows, rt_bounce_light, rt_reflections = off): bits 1, 2, 4, 8 as nvn_vk_rt.c rt_mode; live */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: 60, or frame_rate above 60 (HL_PACE_120=0: 60 and the lifted limiter) */

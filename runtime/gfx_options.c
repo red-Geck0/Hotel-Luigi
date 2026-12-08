@@ -98,6 +98,14 @@ static const char *const k_default_ini =
 ";   Press F6 while running to cycle modes live. The environment variable HL_RAY_TRACING overrides this key.\r\n"
 "ray_tracing = off\r\n"
 "\r\n"
+"; rt_occlusion, rt_shadows, rt_bounce_light, rt_reflections = on | off      (with ray_tracing on; apply live)\r\n"
+";   Each ray-traced effect on its own. hybrid: all four; reflections need the bounce light. path_tracing: its light is\r\n"
+";   always traced, so only rt_reflections counts. The environment variables HL_RT_AO, HL_RT_SHADOWS, HL_RT_GI, HL_RT_REFL win.\r\n"
+"rt_occlusion = on\r\n"
+"rt_shadows = on\r\n"
+"rt_bounce_light = on\r\n"
+"rt_reflections = on\r\n"
+"\r\n"
 "; shader_wait = hold | skip      (Vulkan)\r\n"
 ";   What happens when a draw needs a shader or pipeline that is not ready yet (mostly the first time something is shown\r\n"
 ";   on this PC). hold: the frame waits for it (a late frame, a correct picture). skip: in and around a fight the draw is\r\n"
@@ -359,6 +367,10 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "resolution_scale")) { float v = (float)atof(val); if (v > 0) o->scale = v; }
         else if (!_stricmp(key, "shadow_scale")) { float v = (float)atof(val); if (v >= 1.0f && v <= 4.0f) o->shadow_scale = v; }
         else if (!_stricmp(key, "ray_tracing")) o->ray_tracing = ray_tracing_of(val);      /* [hotelluigi] experimental hardware ray tracing */
+        else if (!_stricmp(key, "rt_occlusion") || !_stricmp(key, "rt_shadows") || !_stricmp(key, "rt_bounce_light") || !_stricmp(key, "rt_reflections")) {
+            int bit = !_stricmp(key, "rt_occlusion") ? 1 : !_stricmp(key, "rt_shadows") ? 2 : !_stricmp(key, "rt_bounce_light") ? 4 : 8;
+            if (!_stricmp(val, "off")) o->rt_off |= bit; else o->rt_off &= ~bit;
+        }
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias")) { }      /* [witchtime] keys of older files: not used any more */
         else if (!_stricmp(key, "frame_time_overlay")) o->overlay = !_stricmp(val, "on") || !strcmp(val, "1");
         else if (!_stricmp(key, "profile")) o->profile = !_stricmp(val, "low");
@@ -650,7 +662,7 @@ int gfx_option_set(const char *key, const char *val) {
     g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.upscaler = t.upscaler;
     g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on;
     g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
-    g_opt.hdr = t.hdr; g_opt.hdr_scrgb = t.hdr_scrgb; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak; g_opt.hdr_srgb = t.hdr_srgb; g_opt.overlay = t.overlay;      /* [witchtime] nvn_vk_draw.c reads them at every present */
+    g_opt.hdr = t.hdr; g_opt.hdr_scrgb = t.hdr_scrgb; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak; g_opt.hdr_srgb = t.hdr_srgb; g_opt.overlay = t.overlay; g_opt.rt_off = t.rt_off;      /* [witchtime] nvn_vk_draw.c reads them at every present */
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);
     return 1;
