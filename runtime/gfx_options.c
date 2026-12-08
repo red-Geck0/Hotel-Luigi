@@ -109,6 +109,13 @@ static const char *const k_default_ini =
 "rt_bounce_light = on\r\n"
 "rt_reflections = on\r\n"
 "\r\n"
+"; rt_specular_occlusion = off | on      (with ray_tracing on; applies live)\r\n"
+";   The occlusion's rays dim the game's shine in corners and gaps (the reflections find those by themselves). Environment: HL_RT_SPECOCC.\r\n"
+"rt_specular_occlusion = off\r\n"
+"; rt_fill_shadows = off | on      (with ray_tracing on; applies live)\r\n"
+";   Shadows for the game's fill lights, which have none of their own. Costs a trace a light. Environment: HL_RT_FILL.\r\n"
+"rt_fill_shadows = off\r\n"
+"\r\n"
 "; shader_wait = hold | skip      (Vulkan)\r\n"
 ";   What happens when a draw needs a shader or pipeline that is not ready yet (mostly the first time something is shown\r\n"
 ";   on this PC). hold: the frame waits for it (a late frame, a correct picture). skip: in and around a fight the draw is\r\n"
@@ -336,6 +343,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     int written = 0, unknown = 0;
     memset(o, 0, sizeof *o);
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
+    o->rt_off = 16 | 32;                       /* rt_specular_occlusion, rt_fill_shadows: off unless the file says on */
     o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (profile = low and HL_TEXTURE_LOD_BIAS still change them) */
     o->width = 1280; o->height = 720; o->scale = 1.0f; o->shadow_scale = 1.0f; o->volume = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
     opt_path(o->path);
@@ -375,8 +383,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "shadow_scale")) { float v = (float)atof(val); if (v >= 1.0f && v <= 4.0f) o->shadow_scale = v; }
         else if (!_stricmp(key, "ray_tracing")) ray_tracing_of(o, val);      /* [hotelluigi] experimental hardware ray tracing */
         else if (!_stricmp(key, "rt_lighting")) o->rt_hybrid = !_stricmp(val, "hybrid");
-        else if (!_stricmp(key, "rt_occlusion") || !_stricmp(key, "rt_shadows") || !_stricmp(key, "rt_bounce_light") || !_stricmp(key, "rt_reflections")) {
-            int bit = !_stricmp(key, "rt_occlusion") ? 1 : !_stricmp(key, "rt_shadows") ? 2 : !_stricmp(key, "rt_bounce_light") ? 4 : 8;
+        else if (!_stricmp(key, "rt_occlusion") || !_stricmp(key, "rt_shadows") || !_stricmp(key, "rt_bounce_light") || !_stricmp(key, "rt_reflections") || !_stricmp(key, "rt_specular_occlusion") || !_stricmp(key, "rt_fill_shadows")) {
+            int bit = !_stricmp(key, "rt_occlusion") ? 1 : !_stricmp(key, "rt_shadows") ? 2 : !_stricmp(key, "rt_bounce_light") ? 4 : !_stricmp(key, "rt_reflections") ? 8 : !_stricmp(key, "rt_specular_occlusion") ? 16 : 32;
             if (!_stricmp(val, "off")) o->rt_off |= bit; else o->rt_off &= ~bit;
         }
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias")) { }      /* [witchtime] keys of older files: not used any more */

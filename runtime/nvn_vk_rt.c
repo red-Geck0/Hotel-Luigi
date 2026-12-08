@@ -75,7 +75,7 @@
  *   7: the colour the eye's ray finds (with HL_RT_GIDUMP), 8: the lamps' light as worked out here in place of the game's diffuse light), HL_RT_DUMP=<run>: that run's images to HL_SHOT_DIR. */
 
 #define RT_PIPES_A_FRAME 4
-#define RT_PIPES 11
+#define RT_PIPES 12
 #define RT_VF 8                                    /* floats a captured vertex: x y z, the draw's culling rule; u v, the material's slot, 0 */
 #define RT_LIGHTS 128                              /* lights a frame for the passes */
 #define RT_LF 40                                   /* floats a light (rt_light_note) */
@@ -138,9 +138,9 @@ static struct {
        no shadow); where the light fades in, the slot of the texture it projects (0 none) and that texture's scale; the light's clip space from view
        space (a mat4). lb_off, lb_n: their upload for the passes */
     float lamp[RT_LIGHTS][RT_LF]; int nl, nl_skip; LONG64 nl_frame; uint64_t lb_off; int lb_n;
-    FImg mask, none, zero; int mw, mh;      /* zero: 1 x 1 black: what a material's stage takes off the game's ambient light while there is no bounce light */                   /* a light's shadow at the scene's size; 1 x 1 of 2.0 = "keep the shadow map's answer" */
+    FImg mask, none, zero, so; int mw, mh, fills; LONG64 fill_frame;      /* zero: 1 x 1 black: what a material's stage takes off the game's ambient light while there is no bounce light */                   /* a light's shadow at the scene's size; 1 x 1 of 2.0 = "keep the shadow map's answer" */
     LONG64 built; uint32_t built_verts; int lights, lights_frame, marked, nolight; LONG64 tried; GameCam cam;      /* built: the frame whose structure stands; cam: its camera */
-    LONG64 runs, left_out, stale, over; int pipes, bad;
+    LONG64 runs, left_out, stale, over, so_runs; int pipes, bad;
 } H;
 
 static float rt_env(const char *name, float def) {
@@ -152,7 +152,8 @@ static float rt_env(const char *name, float def) {
     return v;
 }
 static int rt_on(void) { return H.ext && H.ok >= 0; }
-/* What runs now: bit 0 the occlusion, bit 1 the shadows, bit 2 the bounce light, bit 3 the reflections (only with the bounce light), bit 4 path
+/* What runs now: bit 5 the specular occlusion (rt_run: the occlusion's rays dim the game's specular light), bit 6 the fill lights' shadows (rt_fill).
+ * Bit 0 the occlusion, bit 1 the shadows, bit 2 the bounce light, bit 3 the reflections (only with the bounce light), bit 4 path
  * tracing (HL_RT_PT, on: with bits 2 and 3; the lamps' direct light is traced too and replaces the game's light image, so bits 0 and 1 are off). Else from
  * HL_RT_AO / HL_RT_SHADOWS / HL_RT_GI / HL_RT_REFL (all on); the F6 key steps through all, occlusion, shadows, bounce light, that with reflections, off, while the game runs (rt_present; the window's title says which, and a note at the top right of the picture for a few seconds: pcmenu_note).
  * F7 opens the light editor for the hand-placed lights (rt_edit, above rt_rooms_load).
@@ -167,8 +168,9 @@ static int rt_bit(const char *env, int dflt) { const char *e = getenv(env); retu
 static int rt_mode(void) {
     if (g_rt_mode < 0) {
         int off = gfx_options()->rt_off;      /* rt_occlusion .. rt_reflections of graphics.ini; the variables win */
-        g_rt_mode = rt_bit("HL_RT_AO", !(off & 1)) | rt_bit("HL_RT_SHADOWS", !(off & 2)) << 1 | rt_bit("HL_RT_GI", !(off & 4)) << 2 | rt_bit("HL_RT_REFL", !(off & 8)) << 3;
-        if (rt_bit("HL_RT_PT", gfx_options()->ray_tracing != 2)) g_rt_mode = 20 | (g_rt_mode & 8);      /* its light needs the bounce light's pass */
+        g_rt_mode = rt_bit("HL_RT_AO", !(off & 1)) | rt_bit("HL_RT_SHADOWS", !(off & 2)) << 1 | rt_bit("HL_RT_GI", !(off & 4)) << 2 | rt_bit("HL_RT_REFL", !(off & 8)) << 3 |
+                    rt_bit("HL_RT_SPECOCC", !(off & 16)) << 5 | rt_bit("HL_RT_FILL", !(off & 32)) << 6;
+        if (rt_bit("HL_RT_PT", gfx_options()->ray_tracing != 2)) g_rt_mode = 20 | (g_rt_mode & 104);      /* its light needs the bounce light's pass; reflections, specular occlusion and fill shadows stay */
         g_rt_alt = (int)rt_env("HL_RT_ALT", 0.0f);
     }
     return g_rt_alt > 0 && (F.frame / g_rt_alt) % 2 ? 0 : g_rt_mode;
@@ -529,6 +531,21 @@ static const char k_rf_trace[] =
     "      c = lamps_one(h + hn * 0.01, hn, fract(r0 * 19.3 + 0.37)) * albedo(hprim, rayQueryGetIntersectionBarycentricsEXT(q, true), ha.w) * u.sz.w;\n    }\n  }\n"
     "  imageStore(o0, p, vec4(min(c, vec3(cap)) * fres, L));\n}\n";
 
+/* The specular occlusion, at the specular light image's size (rt_run, after the occlusion's rays): the game's specular light
+ * (gao) dimmed where the occlusion (ta, half size) says the surface is closed in, the more the glossier it is and the more it is
+ * seen edge on (Lagarde's fit). Before the reflections are added (rt_gi): they find what closes the surface in by themselves.
+ * k.x: strength. */
+static const char k_so[] =
+    "  vec3 s = textureLod(gao, uv, 0.0).rgb;\n  float d = textureLod(dep, uv, 0.0).r;\n"
+    "  if (d >= 1.0 || max(s.r, max(s.g, s.b)) <= 0.0) { imageStore(o0, p, vec4(s, 0.0)); return; }\n"
+    "  float ao = clamp(textureLod(ta, uv, 0.0).r, 0.0, 1.0);\n"
+    "  vec3 e = normalize(vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0));\n"
+    "  uint gv = textureLod(gb, uv, 0.0).r;\n  vec2 en = vec2(float(gv >> 22) * (2.0 / 1023.0), float((gv >> 8) & 0x3fffu) * (2.0 / 16383.0)) - 1.0;\n"
+    "  float ef = clamp(1.0 - dot(en, en), 0.0, 1.0);\n  vec3 n = normalize(vec3(2.0 * en * sqrt(ef), 2.0 * ef - 1.0));\n"
+    "  float rough = float(gv & 0xffu) / 255.0, ndv = clamp(dot(-e, n), 0.0, 1.0);\n"
+    "  float so = clamp(pow(ndv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.0, 1.0);\n"
+    "  imageStore(o0, p, vec4(s * mix(1.0, so, u.k.x), 0.0));\n}\n";
+
 /* Split captured triangles (vb: 32 bytes/vert) into tight vec3 position buffers (12 bytes/vert):
  * pv holds camera-visible triangles (seen(prim): mask 0x01), pb holds camera-backfacing/cutaway triangles (mask 0x04).
  * Inactive triangles get NaN in vertex 0's X so the BLAS builder drops them in hardware without CPU readback. */
@@ -579,6 +596,22 @@ static void rt_shadow_text(MxOut *out, unsigned tex_base, int kind, float k) {
             if (!strncmp(q, "in_attr12[", 10)) { fsr_put(&s, "rt_a12[", 7); q += 10; }
             else { fsr_put(&s, q, 1); q++; }
         }
+        free(out->glsl); out->glsl = s.p;
+        out->smp[out->nsmp].unit = 31; out->smp[out->nsmp].shadow = 0; out->smp[out->nsmp].binding = (uint16_t)(tex_base + 31); snprintf(out->smp[out->nsmp].type, sizeof out->smp[0].type, "sampler2D");
+        out->nsmp++;
+        return;
+    }
+    if (kind == 3) {
+        /* A fill light's stage (no shadow map of its own): main() runs as it was, then its colours are multiplied by the mask (rt_fill;
+         * 2 = none traced: as it was). The light pass adds each light's colours, so this is that light's shadow. */
+        char decl[1200];
+        int two = strstr(out->glsl, "out vec4 frag1;") != NULL;
+        if (!strstr(out->glsl, "out vec4 frag0;")) return;
+        snprintf(decl, sizeof decl, "layout(set = 1, binding = %u) uniform sampler2D rt_mask;\n"
+                 "float rt_m() { vec2 s = 1.0 / vec2(textureSize(rt_mask, 0)), c = gl_FragCoord.xy * s, h = 0.5 * s;\n"
+                 "  return 0.25 * (textureLod(rt_mask, c + vec2(-h.x, -h.y), 0.0).r + textureLod(rt_mask, c + vec2(h.x, -h.y), 0.0).r + textureLod(rt_mask, c + vec2(-h.x, h.y), 0.0).r + textureLod(rt_mask, c + h, 0.0).r); }\n"
+                 "void rt_main0();\nvoid main() { rt_main0(); float m = rt_m(); if (m <= 1.5) { frag0.rgb *= m;%s } }\nvoid rt_main0() {\n", tex_base + 31, two ? " frag1.rgb *= m;" : "");
+        fsr_put(&s, out->glsl, (size_t)(m - out->glsl)); fsr_put(&s, decl, strlen(decl)); fsr_put(&s, m + 14, strlen(m + 14));
         free(out->glsl); out->glsl = s.p;
         out->smp[out->nsmp].unit = 31; out->smp[out->nsmp].shadow = 0; out->smp[out->nsmp].binding = (uint16_t)(tex_base + 31); snprintf(out->smp[out->nsmp].type, sizeof out->smp[0].type, "sampler2D");
         out->nsmp++;
@@ -684,8 +717,8 @@ static int rt_setup(void) {                        /* render thread, once */
         VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &H.split_pl));
     }
     for (int p = 0; p < RT_PIPES; p++) {
-        static const char *const body[RT_PIPES] = {k_rt_trace, k_rt_blur, k_rt_shadow, k_gi_trace, k_gi_temporal, k_gi_blur, k_gi_comp, k_rf_trace, k_pt_direct, k_em, k_rt_split};
-        static const char *const what[RT_PIPES] = {"ray tracing, trace", "ray tracing, blur", "ray tracing, a light's shadow", "ray tracing, bounce light", "ray tracing, bounce light over time", "ray tracing, bounce light blur", "ray tracing, bounce light into the light image", "ray tracing, reflections", "path tracing, direct light", "ray tracing, the picture's lights", "ray tracing, triangle split"};
+        static const char *const body[RT_PIPES] = {k_rt_trace, k_rt_blur, k_rt_shadow, k_gi_trace, k_gi_temporal, k_gi_blur, k_gi_comp, k_rf_trace, k_pt_direct, k_em, k_rt_split, k_so};
+        static const char *const what[RT_PIPES] = {"ray tracing, trace", "ray tracing, blur", "ray tracing, a light's shadow", "ray tracing, bounce light", "ray tracing, bounce light over time", "ray tracing, bounce light blur", "ray tracing, bounce light into the light image", "ray tracing, reflections", "path tracing, direct light", "ray tracing, the picture's lights", "ray tracing, triangle split", "ray tracing, specular occlusion"};
         VkShaderModule mod;
         if (p == 10) {
             mod = module_from_glsl(5, body[p], what[p], &g_spv_unused);
@@ -1584,11 +1617,30 @@ static void rt_run(void) {
             at = -1; cmd_begin();
         }
     }
-    vt_layout(va, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageBlit b; memset(&b, 0, sizeof b);
     b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
     b.srcOffsets[1].x = b.dstOffsets[1].x = H.w; b.srcOffsets[1].y = b.dstOffsets[1].y = H.h; b.srcOffsets[1].z = b.dstOffsets[1].z = 1;
-    vkCmdBlitImage(R.cmd, H.img[RT_B].vt->img, VK_IMAGE_LAYOUT_GENERAL, va->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    if (rt_mode() & 1) {      /* (the specular occlusion alone: the game keeps its own occlusion) */
+        vt_layout(va, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vkCmdBlitImage(R.cmd, H.img[RT_B].vt->img, VK_IMAGE_LAYOUT_GENERAL, va->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    }
+    {   /* the specular occlusion: the material draws' specular light image (unit 1; unit 0 the diffuse one), dimmed, written back */
+        Tex *st = NULL, *lt = NULL; View view; SamplerParams sp; VTex *vs;
+        if ((rt_mode() & 32) && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][1], &st, &view, &sp) & 1) && st && !st->dead && st->b.format == 0x3f && st->b.width == H.depth->b.width && st->b.height == H.depth->b.height &&
+            (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][0], &lt, &view, &sp) & 1) && lt != st && (vs = vt_get(st)) != NULL && fmt_supported(vs->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
+            if (!H.so.vt || H.so.vt->w != vs->w || H.so.vt->h != vs->h) { if (H.so.vt) vt_garbage(H.so.vt); fsr_img(&H.so, VK_FORMAT_R16G16B16A16_SFLOAT, vs->w, vs->h, 1, 1); }
+            float ks[32] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), 0.0f, (float)vs->w, (float)vs->h, 0.0f, 0.0f, rt_env("HL_RT_SPECOCC_STRENGTH", 1.0f)};
+            vt_layout(vs, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            g_rt_ta = H.img[RT_B].all;
+            rt_dispatch(11, dv, vd->layout, rt_view(st, vs), vs->layout, gv, vg->layout, H.so.lvl[0], vs->w, vs->h, ks, 128, NULL);
+            g_rt_ta = VK_NULL_HANDLE;
+            vt_layout(vs, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            VkImageBlit sb = b; sb.srcOffsets[1].x = sb.dstOffsets[1].x = vs->w; sb.srcOffsets[1].y = sb.dstOffsets[1].y = vs->h;
+            vkCmdBlitImage(R.cmd, H.so.vt->img, VK_IMAGE_LAYOUT_GENERAL, vs->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &sb, VK_FILTER_NEAREST);
+            fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);      /* next frame's pass writes H.so again */
+            H.so_runs++;
+        }
+    }
     if (H.runs++ == 0) printf("nvn_vk_rt: first occlusion run: %d draws, %u triangles, occlusion image %dx%d, projection %.3f %.3f, depth terms %.5f %.5f\n", H.main.n, verts / 3, H.w, H.h, (double)m[16], (double)m[21], (double)m[26], (double)m[27]);
 }
 
@@ -1646,7 +1698,7 @@ static void rt_light_note(VStage *fs) {
         }
     } else { H.nl_skip++; return; }
     if (!(l[3] > 0.0f) || !(l[3] < 1e4f)) { H.nl_skip++; return; }
-    l[15] = -1.0f;                                 /* no shadow, unless its stage looks a shadow map up whose camera is known: then from that map's near plane */
+    l[15] = (rt_mode() & 64) ? rt_env("HL_RT_FILL_NEAR", 0.1f) : -1.0f;      /* no shadow (a fill light; with bit 6 one from near the lamp on), unless its stage looks a shadow map up whose camera is known: then from that map's near plane */
     RtLight *sl = sm ? rt_light_of(sm, 0) : NULL;
     if (sl) {
         if (!sl->near_ok) {
@@ -2074,6 +2126,7 @@ static RtLight *rt_light_keep(VStage *fs) {
     if (sl) sl->alive = F.frame;
     return l;
 }
+static void rt_mask_trace(const float *k, const uint32_t *rect, VTex *vc, VTex *vd, VTex *vg);
 static void rt_light(VStage *fs) {
     RtLight *l = rt_light_keep(fs);
     VTex *vc = vt_get(R.col[0].tex), *vd = vt_get(H.depth), *vg = H.gbuf && !H.gbuf->dead ? vt_get(H.gbuf) : NULL;
@@ -2109,6 +2162,11 @@ static void rt_light(VStage *fs) {
             if (!rect[2]) rect[2] = 1; if (!rect[3]) rect[3] = 1;
         }
     }
+    rt_mask_trace(k, rect, vc, vd, vg);
+}
+/* a light's shadow into H.mask (k: k_rt_shadow's constants; rect: the light's part of the picture, in groups), for its next draw */
+static void rt_mask_trace(const float *k, const uint32_t *rect, VTex *vc, VTex *vd, VTex *vg) {
+    uint32_t gx = (uint32_t)(vc->w + 7) / 8, gy = (uint32_t)(vc->h + 7) / 8;
     int full_rect = rect[0] == 0 && rect[1] == 0 && rect[2] >= gx && rect[3] >= gy;
     pass_end(); cmd_begin();
     pt_mark(1, 1, 0, 0x11c, 0, 0, 1);
@@ -2127,6 +2185,45 @@ static void rt_light(VStage *fs) {
     rt_dispatch(2, dv, vd->layout, dv, vd->layout, gv, vg->layout, H.mask.lvl[0], vc->w, vc->h, k, 128, full_rect ? NULL : rect);
     g_rt_mask_view = H.mask.all;
     H.lights_frame++;
+}
+
+/* before a fill light's draw (its stage is rt_shadow_text's kind 3): its shadow, which the game gives it none of, from the place
+ * its constants give (rt_light_note's layouts), traced as rt_light's into H.mask. A spot's cone is its stage's own, so it is
+ * traced as a point; the part of the picture is the box of its reach. HL_RT_FILL_MAX (24) a frame, HL_RT_FILL_SOFT (0.1): the
+ * lamp's radius, HL_RT_FILL_NEAR (0.1): how near the lamp nothing casts. */
+static void rt_fill(VStage *fs) {
+    const Range *u = &R.ubo[1][0];
+    VTex *vc = vt_get(R.col[0].tex), *vd = vt_get(H.depth), *vg = H.gbuf && !H.gbuf->dead ? vt_get(H.gbuf) : NULL;
+    if (H.fill_frame != F.frame) { H.fill_frame = F.frame; H.fills = 0; }
+    if (!(fs->cbufs >> 3 & 1) || !u->addr || !vc || !vd || !vg || H.fills >= (int)rt_env("HL_RT_FILL_MAX", 24.0f)) return;
+    const float *q = (const float *)P(u->addr);
+    Tex *t3 = NULL;
+    for (int i = 0; i < fs->nsmp; i++) {
+        Tex *t = NULL; View view; SamplerParams sp;
+        if (fs->smp[i].unit == 3 && fs->smp[i].dim == DIM_2D && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][3], &t, &view, &sp) & 1) && t && !t->dead) t3 = t;
+    }
+    int ramp = u->size == 192 && R.ncol == 1 && t3 && t3->b.height == 1, spot = u->size == 208 || u->size == 224 || u->size == 272 || u->size == 304 || u->size == 336;
+    float reach = ramp || spot ? q[15] : u->size == 176 || u->size == 192 ? q[11] : 0.0f;
+    if (!(reach > 0.0f) || !(reach < 1e4f)) return;
+    const float *m = H.cam.m;
+    float k[32] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("HL_RT_DEBUG", 0.0f), (float)vc->w, (float)vc->h, rt_env("HL_RT_SHADOW_RAYS", 2.0f), rt_env("HL_RT_FILL_SOFT", 0.1f),
+                   q[4], q[5], q[6], rt_env("HL_RT_FILL_NEAR", 0.1f)};
+    k[31] = 1.0f;                                  /* its "clip space": (0, 0, 0, 1) everywhere, so no pixel is outside it */
+    uint32_t gx = (uint32_t)(vc->w + 7) / 8, gy = (uint32_t)(vc->h + 7) / 8, rect[4] = {0, 0, gx, gy};
+    if (-q[6] - reach > 0.1f) {                    /* wholly in front of the camera: the box of its reach on the screen */
+        double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+        for (int i = 0; i < 8; i++) {
+            double v[3] = {q[4] + (i & 1 ? reach : -reach), q[5] + (i & 2 ? reach : -reach), q[6] + (i & 4 ? reach : -reach)};
+            double sx = ((m[16] * v[0] / -v[2] - m[18]) * 0.5 + 0.5) * vc->w, sy = (0.5 - (m[21] * v[1] / -v[2] - m[22]) * 0.5) * vc->h;
+            if (sx < x0) x0 = sx; if (sx > x1) x1 = sx; if (sy < y0) y0 = sy; if (sy > y1) y1 = sy;
+        }
+        if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > vc->w) x1 = vc->w; if (y1 > vc->h) y1 = vc->h;
+        if (x1 <= x0 || y1 <= y0) return;          /* not in the picture */
+        rect[0] = (uint32_t)x0 / 8; rect[1] = (uint32_t)y0 / 8; rect[2] = ((uint32_t)x1 + 7) / 8 - rect[0]; rect[3] = ((uint32_t)y1 + 7) / 8 - rect[1];
+        if (!rect[2]) rect[2] = 1; if (!rect[3]) rect[3] = 1;
+    }
+    rt_mask_trace(k, rect, vc, vd, vg);
+    H.fills++;
 }
 
 /* nvn_vk_draw.c draw_prepare, every draw, before its textures (may end the pass):
@@ -2160,9 +2257,9 @@ static void rt_draw(VStage *fs, int potential) {
         }
         return;
     }
-    int kind = H.none.vt && R.prog[1] ? R.prog[1]->st[1].rtsh : 0, patched = kind == 1;
+    int kind = H.none.vt && R.prog[1] ? R.prog[1]->st[1].rtsh : 0, patched = kind == 1 || kind == 3, mat = kind == 2 || kind >= 0x40;
     if (patched) { g_rt_mask_view = H.none.all; g_rt_mask_smp = H.lin; }      /* whatever follows, unit 31 names an image */
-    if (kind >= 2) { g_rt_mask_view = H.zero.all; g_rt_mask_smp = H.lin; }    /* a material's stage: the game's ambient light as it is, unless the bounce light ran (below) */
+    if (mat) { g_rt_mask_view = H.zero.all; g_rt_mask_smp = H.lin; }    /* a material's stage: the game's ambient light as it is, unless the bounce light ran (below) */
     if (potential || H.frame != F.frame || !H.depth || H.depth->dead) return;
     if (H.tried != F.frame && fsr_reads_vt(fs, H.depth, H.depth->vk)) { H.tried = F.frame; rt_frame(); }
     if (R.ncol == 1 && !R.depth.tex && c->b.format == 0x1 && c->b.width * 2 == H.depth->b.width && H.ao_frame != F.frame) {      /* R8 at half the scene's size, reading the pre-pass's R32UI */
@@ -2179,6 +2276,15 @@ static void rt_draw(VStage *fs, int potential) {
         if (rt_mode() & 16) { if (sh && H.ao_frame != F.frame && H.gbuf && fsr_reads_vt(fs, H.gbuf, H.gbuf->vk)) rt_light_keep(fs); sh = 0; }      /* path tracing: the lamps' rays want its casters; its own draw is replaced */
         if (sh && patched) { rt_light(fs); return; }
         if (sh && H.none.vt && H.gbuf && fsr_reads_vt(fs, H.gbuf, H.gbuf->vk)) { R.prog[1]->st[1].rtsh = 1;      /* (a light reads the pre-pass's normals; a material with a shadow map of its own does not) */ R.prog[1]->st[1].vk = NULL; H.marked++; return; }
+    }
+    if ((rt_mode() & 80) == 64 && c && c->b.format == 0x3f && R.depth.tex == H.depth && H.ao_frame != F.frame && R.blend_on && H.gbuf && !H.gbuf->dead) {      /* a fill light (hybrid; path tracing gives it a shadow ray, rt_light_note) */
+        int sh = 0;
+        for (int i = 0; i < fs->nsmp; i++) sh |= fs->smp[i].shadow;
+        unsigned us = R.ubo[1][0].size;
+        if (kind == 3 && H.built == F.frame) { rt_fill(fs); return; }
+        if (!kind && !sh && H.none.vt && (fs->cbufs >> 3 & 1) && (us == 176 || us == 192 || us == 208 || us == 224 || us == 272 || us == 304 || us == 336) && fsr_reads_vt(fs, H.gbuf, H.gbuf->vk)) {
+            R.prog[1]->st[1].rtsh = 3; R.prog[1]->st[1].vk = NULL; H.marked++; return;      /* its next translation multiplies its light by the mask */
+        }
     }
     if (H.ao_frame == F.frame && R.ncol == 1 && c && c->b.format == 0x3f && R.depth.tex == H.depth && (rt_mode() & 4)) {      /* a material draw (after the game's occlusion pass): LM3's colour texture is unit 3 */
         if (!kind && H.none.vt && (fs->in_attr >> 12 & 1)) { R.prog[1]->st[1].rtsh = 2; R.prog[1]->st[1].vk = NULL; H.marked++; }      /* its next translation scales the ambient light (rt_shadow_text) */
@@ -2199,12 +2305,12 @@ static void rt_draw(VStage *fs, int potential) {
     }
     if (H.ran != F.frame && H.ao_frame == F.frame && R.depth.tex == H.depth && H.ao && !H.ao->dead && H.ao->vk && c && fsr_reads_vt(fs, H.ao, H.ao->vk)) {      /* the first material draw */
         H.ran = F.frame; H.scene = c; H.scene_frame = F.frame;
-        if (rt_mode() & 1) rt_run();
+        if (rt_mode() & 33) rt_run();
         if (rt_mode() & 4) rt_gi(fs);
     }
     /* (A material with neither probes nor a lightmap gets the bounce light like any other. Giving it the lamps' light alone at unit 0, in
        case its vertices hold baked light, lost the GPU device in every run that had to make fresh stages: the cause was not found.) */
-    if (kind >= 2 && H.gi_last == F.frame && c == H.scene && (rt_mode() & 4) && !((int)rt_env("HL_RT_DEBUG", 0.0f) == 2)) g_rt_mask_view = H.gi[3].all;      /* the bounce light is in the light image: the ambient light gives way to it (the scene's own draws only: the image is the scene's size) */
+    if (mat && H.gi_last == F.frame && c == H.scene && (rt_mode() & 4) && !((int)rt_env("HL_RT_DEBUG", 0.0f) == 2)) g_rt_mask_view = H.gi[3].all;      /* the bounce light is in the light image: the ambient light gives way to it (the scene's own draws only: the image is the scene's size) */
     if (H.ran == F.frame && H.scene_frame == F.frame && c == H.scene) return;
     if ((rt_mode() & 4) && H.scene_frame == F.frame && H.prev_frame != F.frame && H.keep_tried != F.frame && c && !c->dead && c->vk && !H.scene->dead && H.scene->vk && c->vk != H.scene->vk &&
         fsr_reads_vt(fs, H.scene, H.scene->vk)) { H.keep_tried = F.frame; rt_keep_scene(); }
@@ -2266,7 +2372,7 @@ static void rt_cmd(void) {
 static void rt_present(void) {                     /* a frame ends (before fsr_present counts it) */
     H.lights = H.lights_frame; H.lights_frame = 0;
     if (rt_on()) {                                 /* F6: the next of both, occlusion only, shadows only, off */
-        static char name[96];
+        static char name[128];
         static int off_seen = -1;                  /* the F1 menu's rt_* rows and Lighting (gfx_option_set): read the effects again */
         int seen = gfx_options()->rt_off | gfx_options()->ray_tracing << 4;
     if (seen != off_seen) { if (off_seen >= 0) { g_rt_mode = -1; name[0] = 0; } off_seen = seen; }
@@ -2274,8 +2380,9 @@ static void rt_present(void) {                     /* a frame ends (before fsr_p
         rt_mode();
         if (key) g_rt_mode = g_rt_mode == 28 ? 15 : g_rt_mode == 15 ? 1 : g_rt_mode == 1 ? 2 : g_rt_mode == 2 ? 4 : g_rt_mode == 4 ? 12 : g_rt_mode == 12 ? 0 : 28;      /* path tracing, the four effects on the game's lighting, occlusion, shadows, bounce light, that + reflections, off */
         else if (name[0]) goto named;
-        if (g_rt_mode & 16) snprintf(name, sizeof name, " - ray tracing: path tracing");
-        else snprintf(name, sizeof name, " - ray tracing:%s%s%s%s%s", g_rt_mode & 1 ? " occlusion" : "", g_rt_mode & 2 ? " shadows" : "", g_rt_mode & 4 ? " bounce light" : "", (g_rt_mode & 12) == 12 ? " reflections" : "", g_rt_mode & 7 ? "" : " OFF");
+        if (g_rt_mode & 16) snprintf(name, sizeof name, " - ray tracing: path tracing%s", g_rt_mode & 8 ? " reflections" : "");
+        else snprintf(name, sizeof name, " - ray tracing:%s%s%s%s%s", g_rt_mode & 1 ? " occlusion" : "", g_rt_mode & 2 ? " shadows" : "", g_rt_mode & 4 ? " bounce light" : "", (g_rt_mode & 12) == 12 ? " reflections" : "", g_rt_mode & 103 ? "" : " OFF");
+        { size_t nn = strlen(name); snprintf(name + nn, sizeof name - nn, "%s%s", g_rt_mode & 32 ? " specular occlusion" : "", g_rt_mode & 64 ? " fill shadows" : ""); }
         printf("nvn_vk_rt: frame %lld:%s\n", (long long)F.frame, name + 2); fflush(stdout);
         if (key) pcmenu_note(name + 3);            /* issue 189: on screen too, a fullscreen window has no title */
         named: display_title_note = name;
@@ -2287,6 +2394,7 @@ static void rt_present(void) {                     /* a frame ends (before fsr_p
         printf("nvn_vk_rt: %lld runs in %lld frames; last frame %d draws, %u triangles (static %u [%d draws], dyn %u; cache hits %lld misses %lld upgrades %lld); capture pipelines %d (%d stages cannot be captured); draws left out %lld, over the buffer %lld, frames kept for a ring wrap %lld\n",
                (long long)H.runs, (long long)F.frame + 1, H.main.n, H.main.verts / 3, H.st.valid ? H.st.verts / 3 : 0u, H.st.valid ? H.st.n : 0, H.b_cnt[0] + H.b_cnt[1], (long long)H.st.hits, (long long)H.st.misses, (long long)H.st.upgrades, H.pipes, H.bad, (long long)H.left_out, (long long)H.over, (long long)H.stale);
         H.left_out = H.over = 0;
+        printf("nvn_vk_rt: specular occlusion: %lld runs so far; fill lights' shadows: %d traced last frame\n", (long long)H.so_runs, H.fill_frame >= F.frame - 1 ? H.fills : 0);
     }
 }
 static void rt_shutdown(void) {                    /* the GPU is idle (its images went with g_vtex_all) */

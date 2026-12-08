@@ -125,6 +125,10 @@ static const Row k_rows[] = {
      {"on", "off"}, {"On", "Off"}, 0, 0},
     {"rt_reflections", "RT reflections", "Ray-traced reflections added to the game's shine. Needs Ray tracing on and, in Hybrid, RT bounce light.", "HL_RT_REFL", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, 0, 0},
+    {"rt_specular_occlusion", "RT specular occlusion", "The occlusion's rays dim the game's shine in corners and gaps, where no light could reach it. Needs Ray tracing on.", "HL_RT_SPECOCC", "off", A_LIVE, 0,
+     {"on", "off"}, {"On", "Off"}, 0, 0},
+    {"rt_fill_shadows", "RT fill light shadows", "Shadows for the game's fill lights, which have none of their own. Each such light costs a trace. Needs Ray tracing on.", "HL_RT_FILL", "off", A_LIVE, 0,
+     {"on", "off"}, {"On", "Off"}, 0, 0},
     {"upscaler", "Upscaling", "Experimental: FSR 3.1, DLSS, FSR 4 or XeSS. Native AA smooths edges; Quality to Ultra Performance upscale to internal resolution (above 900p). DLAA and DLSS (Windows and Linux) FSR 4 and XeSS (Windows) need their vendor's files beside hotel-luigi-game (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings download them), else FSR 3.1 runs. Applies when this panel closes.", "HL_UPSCALER", "off", A_SCALE, 0,
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
       "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance", "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance"},
@@ -304,14 +308,14 @@ static void page_go(int page, int focus) {                 /* focus (on Controls
     g_sel = 0;
     while (g_sel < NROW - 1 && !row_on(g_sel)) g_sel++;
 }
-/* the rows under Ray tracing (in this order: rt_lighting, rt_occlusion, rt_shadows, rt_bounce_light, rt_reflections), dimmed where
+/* the rows under Ray tracing (in this order: rt_lighting, rt_occlusion, rt_shadows, rt_bounce_light, rt_reflections, rt_specular_occlusion, rt_fill_shadows), dimmed where
  * they would do nothing: 4 Ray tracing off, 5 Path traced (its light has them), 6 reflections in Hybrid without bounce light */
 static void rt_lock(void) {
     int r = 0;
     while (r < NROW && strcmp(k_rows[r].key, "ray_tracing")) r++;
-    if (r + 5 >= NROW) return;
+    if (r + 7 >= NROW) return;
     int on = g_cur[r] == 1, pt = g_cur[r + 1] != 1, gi = g_cur[r + 4] == 0;
-    for (int j = 1; j <= 5; j++)
+    for (int j = 1; j <= 7; j++)
         if (g_lock_why[r + j] != 1 && g_lock_why[r + j] != 2) g_lock_why[r + j] = !on ? 4 : j >= 2 && j <= 4 && pt ? 5 : j == 5 && !pt && !gi ? 6 : 0;
 }
 static void menu_init(void) {                              /* the first opening: the file's values = what runs */

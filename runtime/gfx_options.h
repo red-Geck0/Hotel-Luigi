@@ -50,7 +50,8 @@ typedef struct {
                              * ray_tracing = path_tracing | hybrid); Vulkan hardware RT (experimental); env HL_RAY_TRACING wins. off / on: at the next start;
                              * path tracing / hybrid: live */
     int rt_hybrid;          /* rt_lighting = path_tracing (0) | hybrid (1), also with ray_tracing off (the menu's row) */
-    int rt_off;             /* the ray-traced effects turned off (rt_occlusion, rt_shadows, rt_bounce_light, rt_reflections = off): bits 1, 2, 4, 8 as nvn_vk_rt.c rt_mode; live */
+    int rt_off;             /* the ray-traced effects turned off (rt_occlusion, rt_shadows, rt_bounce_light, rt_reflections, rt_specular_occlusion,
+                             * rt_fill_shadows = off): bits 1, 2, 4, 8, 16, 32 (nvn_vk_rt.c rt_mode: the last two its bits 5, 6); live */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: 60, or frame_rate above 60 (HL_PACE_120=0: 60 and the lifted limiter) */

@@ -359,12 +359,13 @@ int main(int argc, char **argv) {
         }
         assert(g_cur[rtr] == 0 && !gfx_options()->ray_tracing && !row_restart(rtr));
         assert(g_lock_why[lt] == 4 && g_lock_why[ao] == 4 && g_lock_why[rf] == 4);
+        assert(row_of("rt_specular_occlusion") == rtr + 6 && row_of("rt_fill_shadows") == rtr + 7 && g_lock_why[rtr + 6] == 4 && g_lock_why[rtr + 7] == 4);
         set_value(lt, 1); assert(g_cur[lt] == 0);                  /* dimmed: no change */
         change(rtr, 1, 0);
         assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "on") && row_restart(rtr) && !gfx_options()->ray_tracing);      /* at the next start */
         assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "on"));
         assert(gfx_ini_get("rt_lighting", buf, sizeof buf) && !strcmp(buf, "path_tracing"));
-        assert(g_lock_why[lt] == 0 && g_lock_why[ao] == 5 && g_lock_why[gi] == 5 && g_lock_why[rf] == 0);      /* path traced: only reflections */
+        assert(g_lock_why[lt] == 0 && g_lock_why[ao] == 5 && g_lock_why[gi] == 5 && g_lock_why[rf] == 0 && !g_lock_why[rtr + 6] && !g_lock_why[rtr + 7]);      /* path traced: reflections, specular occlusion, fill shadows */
         set_value(lt, 1);
         assert(gfx_ini_get("rt_lighting", buf, sizeof buf) && !strcmp(buf, "hybrid") && gfx_options()->rt_hybrid == 1);
         assert(g_lock_why[ao] == 0 && g_lock_why[gi] == 0 && g_lock_why[rf] == 0);
